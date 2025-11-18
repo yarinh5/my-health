@@ -1,29 +1,82 @@
-import { useState, useEffect } from 'react';
-import { Appointment, SortMode } from '@/types/appointment';
-import { appointmentService } from '@/lib/appointmentService';
-import { AppointmentCard } from '@/components/AppointmentCard';
-import { AppointmentForm } from '@/components/AppointmentForm';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { Plus, ArrowUpDown } from 'lucide-react';
-import { toast } from 'sonner';
+import { useState, useEffect } from "react";
+import { Appointment, SortMode } from "@/types/appointment";
+import { appointmentService } from "@/lib/appointmentService";
+import { cloudAppointmentService } from "@/lib/cloudAppointmentService";
+import { AppointmentCard } from "@/components/AppointmentCard";
+import { AppointmentForm } from "@/components/AppointmentForm";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Plus, ArrowUpDown } from "lucide-react";
+import { toast } from "sonner";
+import { doc, setDoc, getDocs, collection } from "firebase/firestore";
+import { db } from "@/lib/firebase";
 
 const Index = () => {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [sortMode, setSortMode] = useState<SortMode>('upcoming');
+  const [sortMode, setSortMode] = useState<SortMode>("upcoming");
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingAppointment, setEditingAppointment] = useState<Appointment | undefined>();
+  const [loading, setLoading] = useState<boolean>(true);
+  const [nextAppointmentId, setNextAppointmentId] = useState<string | null>(null);
 
-  const loadAppointments = () => {
-    if (sortMode === 'upcoming') {
-      setAppointments(appointmentService.getUpcoming());
-    } else {
-      setAppointments(appointmentService.getByRecent());
+  const loadAppointments = async () => {
+    setLoading(true);
+    try {
+      if (sortMode === "upcoming") {
+        const data = await cloudAppointmentService.getUpcoming();
+        setAppointments(data);
+        setNextAppointmentId(data[0]?.id ?? null);
+      } else {
+        const data = await cloudAppointmentService.getByRecent();
+        setAppointments(data);
+        const next = await cloudAppointmentService.getNext();
+        setNextAppointmentId(next?.id ?? null);
+      }
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : "שגיאה לא ידועה";
+      toast.error(`שגיאה בטעינת התורים מהענן: ${message}`);
+      // fallback to local if available
+      if (sortMode === "upcoming") {
+        const data = appointmentService.getUpcoming();
+        setAppointments(data);
+        setNextAppointmentId(data[0]?.id ?? null);
+      } else {
+        const data = appointmentService.getByRecent();
+        setAppointments(data);
+        const next = appointmentService.getNext();
+        setNextAppointmentId(next?.id ?? null);
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
+    const maybeMigrate = async () => {
+      try {
+        const cloudSnap = await getDocs(collection(db, "appointments"));
+        if (!cloudSnap.empty) return;
+        const local = appointmentService.getAll();
+        if (local.length === 0) return;
+        await Promise.all(
+          local.map((apt) =>
+            setDoc(doc(db, "appointments", apt.id), apt),
+          ),
+        );
+        localStorage.removeItem("appointments");
+        toast.success("סנכרנו את התורים המקומיים לענן");
+        await loadAppointments();
+      } catch {
+        // ignore migration errors silently
+      }
+    };
+    void maybeMigrate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     loadAppointments();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sortMode]);
 
   const handleSave = (data: {
@@ -33,28 +86,43 @@ const Index = () => {
     time: string;
     note?: string;
   }) => {
-    if (editingAppointment) {
-      appointmentService.update(editingAppointment.id, data);
-      toast.success('התור עודכן בהצלחה');
-    } else {
-      appointmentService.create(data);
-      toast.success('התור נוסף בהצלחה');
-    }
-    
-    setIsFormOpen(false);
-    setEditingAppointment(undefined);
-    loadAppointments();
+    const doSave = async () => {
+      try {
+        if (editingAppointment) {
+          await cloudAppointmentService.update(editingAppointment.id, data);
+          toast.success("התור עודכן בהצלחה");
+        } else {
+          await cloudAppointmentService.create(data);
+          toast.success("התור נוסף בהצלחה");
+        }
+        setIsFormOpen(false);
+        setEditingAppointment(undefined);
+        await loadAppointments();
+      } catch (e: unknown) {
+        const message = e instanceof Error ? e.message : "שגיאה לא ידועה";
+        toast.error(`שמירת התור נכשלה: ${message}`);
+      }
+    };
+    void doSave();
   };
 
   const handleDelete = () => {
     if (!editingAppointment) return;
     
-    if (window.confirm('האם את בטוחה שאת רוצה למחוק את התור?')) {
-      appointmentService.delete(editingAppointment.id);
-      toast.success('התור נמחק בהצלחה');
-      setIsFormOpen(false);
-      setEditingAppointment(undefined);
-      loadAppointments();
+    if (window.confirm("האם את בטוחה שאת רוצה למחוק את התור?")) {
+      const doDelete = async () => {
+        try {
+          await cloudAppointmentService.delete(editingAppointment.id);
+          toast.success("התור נמחק בהצלחה");
+          setIsFormOpen(false);
+          setEditingAppointment(undefined);
+          await loadAppointments();
+        } catch (e: unknown) {
+          const message = e instanceof Error ? e.message : "שגיאה לא ידועה";
+          toast.error(`מחיקה נכשלה: ${message}`);
+        }
+      };
+      void doDelete();
     }
   };
 
@@ -74,10 +142,8 @@ const Index = () => {
   };
 
   const toggleSortMode = () => {
-    setSortMode(prev => prev === 'upcoming' ? 'recent' : 'upcoming');
+    setSortMode(prev => prev === "upcoming" ? "recent" : "upcoming");
   };
-
-  const nextAppointment = appointmentService.getNext();
 
   return (
     <div className="min-h-screen bg-background">
@@ -85,7 +151,9 @@ const Index = () => {
         {/* Header */}
         <div className="mb-6">
           <h1 className="text-3xl font-bold text-center mb-4">התורים שלי</h1>
-          
+          {/* Loading state */}
+          {loading && <div className="text-center text-sm text-muted-foreground">טוען…</div>}
+
           {/* Sort Toggle */}
           <div className="flex justify-center">
             <Button
@@ -94,7 +162,7 @@ const Index = () => {
               className="h-12 px-6 text-base"
             >
               <ArrowUpDown className="ml-2 h-5 w-5" />
-              {sortMode === 'upcoming' ? 'לפי תור קרוב' : 'לפי תור אחרון שהוזן'}
+              {sortMode === "upcoming" ? "לפי תור קרוב" : "לפי תור אחרון שהוזן"}
             </Button>
           </div>
         </div>
@@ -115,7 +183,7 @@ const Index = () => {
               <AppointmentCard
                 key={appointment.id}
                 appointment={appointment}
-                isNext={sortMode === 'upcoming' && appointment.id === nextAppointment?.id}
+                isNext={sortMode === "upcoming" && appointment.id === nextAppointmentId}
                 onClick={() => handleEdit(appointment)}
               />
             ))

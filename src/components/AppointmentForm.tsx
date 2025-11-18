@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { X, Save, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { DialogTitle, DialogDescription } from '@/components/ui/dialog';
 
 interface AppointmentFormProps {
   appointment?: Appointment;
@@ -68,9 +69,9 @@ export const AppointmentForm = ({ appointment, onSave, onDelete, onCancel }: App
   return (
     <form onSubmit={handleSubmit} className="space-y-6 p-6">
       <div className="flex items-center justify-between mb-6">
-        <h2 className="text-2xl font-bold">
+        <DialogTitle className="text-2xl font-bold">
           {appointment ? 'עריכת תור' : 'תור חדש'}
-        </h2>
+        </DialogTitle>
         <Button
           type="button"
           variant="ghost"
@@ -81,6 +82,9 @@ export const AppointmentForm = ({ appointment, onSave, onDelete, onCancel }: App
           <X className="h-6 w-6" />
         </Button>
       </div>
+      <DialogDescription className="sr-only">
+        טופס תור: הזיני מיקום, סוג בדיקה, תאריך ושעה, ולחצי שמור תור.
+      </DialogDescription>
 
       <div className="space-y-5">
         <div className="space-y-2">
